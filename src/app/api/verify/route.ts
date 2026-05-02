@@ -1,0 +1,84 @@
+import { NextRequest, NextResponse } from "next/server";
+import { RATE_LIMITS } from "@/lib/constants";
+import { checkRateLimit } from "@/lib/rateLimit";
+import {
+  compareFacesToSimilarityScore,
+  fetchImageAsBlob,
+} from "@/services/verificationService";
+
+export const runtime = "nodejs";
+
+interface VerifyRequestBody {
+  /** base64 data URL or raw base64 jpeg */
+  captureBase64: string;
+  avatarUrl: string;
+  /** Stable id for demo rate limiting (e.g. profile id) */
+  clientKey: string;
+}
+
+function base64ToBlob(data: string): Blob {
+  const mimeMatch = data.match(/^data:(image\/[\w+.+-]+);base64,/i);
+  const mime = mimeMatch?.[1] ?? "image/jpeg";
+  const trimmed = data.replace(/^data:image\/\w+;base64,/i, "");
+  const buffer = Buffer.from(trimmed, "base64");
+  return new Blob([buffer], { type: mime });
+}
+
+/** DB may store app-relative paths (e.g. /profiles/...) for locally hosted portraits. */
+function absoluteAvatarUrl(req: NextRequest, avatarUrl: string): string {
+  const u = avatarUrl.trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  const origin = req.nextUrl.origin;
+  return u.startsWith("/") ? `${origin}${u}` : `${origin}/${u}`;
+}
+
+export async function POST(req: NextRequest) {
+  const token = process.env.LUXAND_API_KEY;
+  if (!token) {
+    return NextResponse.json(
+      { ok: false, error: "LUXAND_API_KEY not configured", similarityScore: 0 },
+      { status: 503 },
+    );
+  }
+
+  let body: VerifyRequestBody;
+  try {
+    body = (await req.json()) as VerifyRequestBody;
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "Invalid JSON", similarityScore: 0 },
+      { status: 400 },
+    );
+  }
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+  const rateKey = `luxand:${body.clientKey || ip}`;
+  if (!checkRateLimit(rateKey, RATE_LIMITS.luxand.max, RATE_LIMITS.luxand.windowMs)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Soft rate limit: max Luxand calls per minute exceeded",
+        similarityScore: 0,
+        rateLimited: true,
+      },
+      { status: 429 },
+    );
+  }
+
+  try {
+    const liveCapture = base64ToBlob(body.captureBase64);
+    const refUrl = absoluteAvatarUrl(req, body.avatarUrl);
+    const referenceImage = await fetchImageAsBlob(refUrl);
+    const result = await compareFacesToSimilarityScore(token, {
+      liveCapture,
+      referenceImage,
+    });
+    return NextResponse.json(result, { status: result.ok ? 200 : 502 });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "Verification failed";
+    return NextResponse.json(
+      { ok: false, error: message, similarityScore: 0 },
+      { status: 500 },
+    );
+  }
+}
