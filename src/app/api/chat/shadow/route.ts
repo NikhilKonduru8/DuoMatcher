@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { RATE_LIMITS } from "@/lib/constants";
 import { checkRateLimit } from "@/lib/rateLimit";
-import { createAdminSupabaseClient } from "@/lib/supabase/admin";
-import { getSupabaseSecretKey } from "@/lib/supabase/keys";
 import type { PersonaContext, ShadowChatApiResponse } from "@/lib/types/database";
 import { runShadowTurn } from "@/services/aiShadowService";
 
@@ -57,20 +55,8 @@ export async function POST(req: NextRequest) {
       history: body.history,
     });
 
-    if (payload.type === "knowledge_gap" && getSupabaseSecretKey()) {
-      try {
-        const admin = createAdminSupabaseClient();
-        const msg = `Someone is curious about ${payload.topic}, but your AI Shadow didn't know the answer. Update your profile to help them get to know you!`;
-        const { error } = await admin.from("notifications").insert({
-          user_id: body.targetProfileId,
-          message: msg,
-          is_read: false,
-        });
-        if (error) console.error("notification insert", error);
-      } catch (adminErr) {
-        console.error("admin client / notification insert", adminErr);
-      }
-    }
+    // Knowledge-gap rows are inserted from the browser (see AiShadowChat) so demos work
+    // without SUPABASE_SERVICE_ROLE_KEY and stay visible under RLS.
 
     return NextResponse.json({ ok: true, payload } satisfies ShadowChatApiResponse);
   } catch (e) {

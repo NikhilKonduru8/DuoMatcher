@@ -16,7 +16,7 @@ interface DevToolbarProps {
 
 export function DevToolbar({ weights }: DevToolbarProps) {
   return (
-    <div className="pointer-events-none fixed bottom-[4.5rem] left-1/2 z-[90] w-[min(100vw-1rem,28rem)] -translate-x-1/2 px-3">
+    <div className="pointer-events-none fixed bottom-[5.25rem] left-1/2 z-[90] w-[min(100vw-1rem,28rem)] -translate-x-1/2 px-3">
       <div className="pointer-events-auto rounded-2xl border border-zinc-800/90 bg-zinc-950/95 px-3 py-2.5 shadow-xl backdrop-blur-md">
         <p className="text-[9px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
           Live algorithm

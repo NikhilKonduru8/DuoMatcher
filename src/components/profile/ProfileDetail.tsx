@@ -125,7 +125,7 @@ export function ProfileDetail({ profile, onBack, onSkip, onLike }: ProfileDetail
                 )}
               </div>
 
-              <div className="px-5 -mt-16 relative z-10 pb-36">
+              <div className="relative z-10 -mt-16 px-5 pb-44">
                 <div className="flex items-end gap-3">
                   <h2 className="text-3xl font-bold text-white">{profile.full_name}</h2>
                   {persona?.age && (

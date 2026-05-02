@@ -16,6 +16,7 @@ interface VerifyRequestBody {
   clientKey: string;
 }
 
+/** Parses client data URLs into a Blob for Luxand without trusting arbitrary MIME from the browser. */
 function base64ToBlob(data: string): Blob {
   const mimeMatch = data.match(/^data:(image\/[\w+.+-]+);base64,/i);
   const mime = mimeMatch?.[1] ?? "image/jpeg";
@@ -24,7 +25,10 @@ function base64ToBlob(data: string): Blob {
   return new Blob([buffer], { type: mime });
 }
 
-/** DB may store app-relative paths (e.g. /profiles/...) for locally hosted portraits. */
+/**
+ * Resolves stored avatar paths to an absolute URL the server can fetch or map to `/public`.
+ * Business: demo profiles use relative paths; verification must load the same bytes a user sees in-app.
+ */
 function absoluteAvatarUrl(req: NextRequest, avatarUrl: string): string {
   const u = avatarUrl.trim();
   if (/^https?:\/\//i.test(u)) return u;
@@ -32,6 +36,11 @@ function absoluteAvatarUrl(req: NextRequest, avatarUrl: string): string {
   return u.startsWith("/") ? `${origin}${u}` : `${origin}/${u}`;
 }
 
+/**
+ * Face-verification API: rate-limits Luxand spend, loads the profile reference image, compares to live capture.
+ * Business: proves “this session is the same human as the profile photo” before we show trust badges—
+ * critical for anti-catfish positioning and for collecting high-trust engagement downstream.
+ */
 export async function POST(req: NextRequest) {
   const token = process.env.LUXAND_API_KEY;
   if (!token) {

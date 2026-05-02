@@ -6,12 +6,29 @@ import type { ProfileRow } from "@/lib/types/database";
 
 interface ProfileCardProps {
   profile: ProfileRow;
+  /** Parent decides what “pass” means (e.g. open RLHF reason modal). */
   onPass: () => void;
+  /** Parent owns like semantics (insert match, gate on mutual, etc.). */
+  onLike: () => void;
+  likeDisabled?: boolean;
+  likeTitle?: string;
   /** First card above the fold — fixes Next.js LCP hint */
   priority?: boolean;
 }
 
-export function ProfileCard({ profile, onPass, priority = false }: ProfileCardProps) {
+/**
+ * Compact profile tile for dashboard-style surfaces: avatar, copy, and pass/like affordances only.
+ * Business: keeps presentation isolated so product can wire different discovery flows without duplicating
+ * layout; all side effects and policy live in parent hooks (`useDiscoveryPanel`, etc.).
+ */
+export function ProfileCard({
+  profile,
+  onPass,
+  onLike,
+  likeDisabled = false,
+  likeTitle,
+  priority = false,
+}: ProfileCardProps) {
   return (
     <motion.article
       layout
@@ -54,9 +71,10 @@ export function ProfileCard({ profile, onPass, priority = false }: ProfileCardPr
         </button>
         <button
           type="button"
-          disabled
-          className="flex-1 cursor-not-allowed rounded-2xl border border-white/5 bg-white/[0.03] py-3 text-sm font-medium text-zinc-600"
-          title="Likes open when there’s a mutual match"
+          onClick={onLike}
+          disabled={likeDisabled}
+          title={likeTitle}
+          className="flex-1 rounded-2xl border border-white/10 bg-white/5 py-3 text-sm font-medium text-zinc-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-white/[0.03] disabled:text-zinc-600"
         >
           Like
         </button>

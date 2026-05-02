@@ -3,23 +3,22 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { useDevUser, type DemoUser } from "@/contexts/DevUserContext";
+import { useDevUser } from "@/contexts/DevUserContext";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
-import { DEMO_USER_A_ID, DEMO_USER_B_ID, DEMO_USER_C_ID } from "@/lib/constants";
 
-const userIds: Record<DemoUser, string> = {
-  USER_A: DEMO_USER_A_ID,
-  USER_B: DEMO_USER_B_ID,
-  USER_C: DEMO_USER_C_ID,
-};
-
-/** Discrete demo control — tap the corner glyph to switch personas for recordings. */
+/** Discrete demo control — bottom-left = switch persona; bottom-right = tools. */
 export function DevSwitcher() {
   const { activeUser, setActiveUser, userId } = useDevUser();
   const supabase = useSupabaseBrowser();
-  const [open, setOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const [resetting, setResetting] = useState(false);
+
+  const closeAll = useCallback(() => {
+    setProfileMenuOpen(false);
+    setToolsMenuOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!supabase) return;
@@ -54,20 +53,16 @@ export function DevSwitcher() {
     if (!supabase) return;
     setResetting(true);
     try {
-      const allUserIds = Object.values(userIds);
-      
       await supabase.from("match_feedback").delete().neq("id", "00000000-0000-0000-0000-000000000000");
-      await supabase.from("matches").delete().in("user_id", allUserIds);
-      await supabase.from("notifications").delete().in("user_id", allUserIds);
-      await supabase.from("profile_nudges").delete().in("target_profile_id", allUserIds);
-      
-      for (const uid of allUserIds) {
-        await supabase
-          .from("profiles")
-          .update({ is_verified: false })
-          .eq("id", uid);
-      }
-      
+      await supabase.from("matches").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      await supabase.from("notifications").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      await supabase.from("profile_nudges").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+
+      await supabase
+        .from("profiles")
+        .update({ is_verified: false })
+        .neq("id", "00000000-0000-0000-0000-000000000000");
+
       toast.success("Demo data reset! All matches, notifications, and verifications cleared.");
       window.location.reload();
     } catch (err) {
@@ -80,60 +75,79 @@ export function DevSwitcher() {
 
   return (
     <>
-      <div className="fixed bottom-3 left-3 z-[100]">
-        <button
-          type="button"
-          aria-label="User switcher"
-          onClick={() => setOpen((o) => !o)}
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/80 text-zinc-300 shadow-lg backdrop-blur-md transition hover:border-white/20 hover:text-white"
-        >
-          <span className="text-sm font-bold leading-none">
-            {activeUser === "USER_A" ? "N" : activeUser === "USER_B" ? "J" : "S"}
-          </span>
-        </button>
-      </div>
-      
-      <div className="fixed bottom-3 right-3 z-[100] flex flex-col items-end gap-2">
+      <div className="fixed bottom-3 left-3 z-[160] flex flex-col items-start gap-2">
         <AnimatePresence>
-          {open ? (
+          {profileMenuOpen ? (
             <motion.div
               initial={{ opacity: 0, y: 8, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
               transition={{ type: "spring", damping: 26, stiffness: 320 }}
-              className="rounded-2xl border border-white/10 bg-zinc-950/95 p-3 shadow-xl backdrop-blur-xl w-56"
+              className="w-56 rounded-2xl border border-white/10 bg-zinc-950/98 p-3 shadow-xl backdrop-blur-xl"
             >
               <p className="px-1 pb-2 text-[9px] font-medium uppercase tracking-widest text-zinc-500">
-                Demo Controls
+                Switch demo persona
               </p>
-              
-              <div className="space-y-1 mb-3">
-                <p className="px-1 text-[8px] font-medium uppercase tracking-wider text-zinc-600">
-                  Switch Profile
-                </p>
+              <p className="mb-2 px-1 text-[10px] leading-snug text-zinc-500">
+                Nikhil (male) sees women. Aisha &amp; Emma (female) see men.
+              </p>
+              <div className="space-y-1">
                 {(["USER_A", "USER_B", "USER_C"] as const).map((key) => {
-                  const label = key === "USER_A" ? "Nikhil" : key === "USER_B" ? "Jordan" : "Sam";
+                  const label = key === "USER_A" ? "Nikhil" : key === "USER_B" ? "Aisha" : "Emma";
+                  const sub =
+                    key === "USER_A" ? "Male · sees women" : "Female · sees men";
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => {
                         setActiveUser(key);
-                        setOpen(false);
+                        closeAll();
                         window.location.reload();
                       }}
-                      className={`w-full rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
+                      className={`w-full rounded-xl border px-3 py-2.5 text-left text-xs font-medium transition ${
                         activeUser === key
-                          ? "bg-orange-500/20 text-orange-400 border border-orange-500/30"
-                          : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
+                          ? "border-orange-500/40 bg-orange-500/20 text-orange-300"
+                          : "border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
                       }`}
                     >
-                      {label}
+                      <span className="block text-zinc-100">{label}</span>
+                      <span className="mt-0.5 block text-[10px] font-normal text-zinc-500">{sub}</span>
                     </button>
                   );
                 })}
               </div>
-              
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+        <button
+          type="button"
+          aria-label="Switch demo persona"
+          onClick={() => {
+            setToolsMenuOpen(false);
+            setProfileMenuOpen((o) => !o);
+          }}
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/90 text-zinc-300 shadow-lg backdrop-blur-md transition hover:border-white/20 hover:text-white"
+        >
+          <span className="text-sm font-bold leading-none">
+            {activeUser === "USER_A" ? "N" : activeUser === "USER_B" ? "A" : "E"}
+          </span>
+        </button>
+      </div>
+
+      <div className="fixed bottom-3 right-3 z-[160] flex flex-col items-end gap-2">
+        <AnimatePresence>
+          {toolsMenuOpen ? (
+            <motion.div
+              initial={{ opacity: 0, y: 8, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ type: "spring", damping: 26, stiffness: 320 }}
+              className="w-56 rounded-2xl border border-white/10 bg-zinc-950/98 p-3 shadow-xl backdrop-blur-xl"
+            >
+              <p className="px-1 pb-2 text-[9px] font-medium uppercase tracking-widest text-zinc-500">
+                Demo tools
+              </p>
               <div className="border-t border-zinc-800 pt-3 space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-[10px] text-zinc-400">Face Verified</span>
@@ -151,7 +165,7 @@ export function DevSwitcher() {
                     />
                   </button>
                 </div>
-                
+
                 <button
                   type="button"
                   onClick={() => void resetDemoData()}
@@ -166,9 +180,12 @@ export function DevSwitcher() {
         </AnimatePresence>
         <button
           type="button"
-          aria-label="Demo controls"
-          onClick={() => setOpen((o) => !o)}
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/80 text-zinc-500 shadow-lg backdrop-blur-md transition hover:border-white/20 hover:text-white"
+          aria-label="Demo tools"
+          onClick={() => {
+            setProfileMenuOpen(false);
+            setToolsMenuOpen((o) => !o);
+          }}
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/90 text-zinc-500 shadow-lg backdrop-blur-md transition hover:border-white/20 hover:text-white"
         >
           <span className="text-sm font-semibold leading-none">◇</span>
         </button>

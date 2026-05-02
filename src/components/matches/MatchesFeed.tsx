@@ -5,19 +5,23 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { useDevUser } from "@/contexts/DevUserContext";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
-import type { MatchRow, ProfileRow } from "@/lib/types/database";
+import type { Gender, MatchRow, ProfileRow } from "@/lib/types/database";
+import { oppositeGender } from "@/lib/demoGender";
 
 interface MatchWithProfile extends MatchRow {
   target_profile?: ProfileRow;
   from_profile?: ProfileRow;
 }
 
-export function MatchesFeed() {
+interface MatchesFeedProps {
+  viewerGender: Gender;
+}
+
+export function MatchesFeed({ viewerGender }: MatchesFeedProps) {
   const { userId, switchVersion } = useDevUser();
   const supabase = useSupabaseBrowser();
   const [myLikes, setMyLikes] = useState<MatchWithProfile[]>([]);
   const [likedMe, setLikedMe] = useState<MatchWithProfile[]>([]);
-  const [thisWeekProfiles, setThisWeekProfiles] = useState<ProfileRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [, startTransition] = useTransition();
 
@@ -37,18 +41,10 @@ export function MatchesFeed() {
         .select("*, from_profile:profiles!matches_user_id_fkey(*)")
         .eq("target_id", userId)
         .in("status", ["liked", "pending", "accepted"]);
-      
-      const { data: profiles } = await supabase
-        .from("profiles")
-        .select("*")
-        .neq("id", userId)
-        .order("last_drop_at", { ascending: true })
-        .limit(10);
-      
+
       startTransition(() => {
         setMyLikes((sentMatches as MatchWithProfile[]) ?? []);
         setLikedMe((receivedMatches as MatchWithProfile[]) ?? []);
-        setThisWeekProfiles((profiles as ProfileRow[]) ?? []);
         setLoading(false);
       });
     } catch (err) {
@@ -85,9 +81,28 @@ export function MatchesFeed() {
     );
   }
 
-  const mutuals = myLikes.filter((m) => 
-    likedMe.some((l) => l.user_id === m.target_id)
+  const dropGender = oppositeGender(viewerGender);
+
+  const mutuals = myLikes.filter((m) =>
+    likedMe.some((l) => l.user_id === m.target_id),
   );
+
+  const mutualsFiltered = mutuals.filter((m) =>
+    dropGender === (m.target_profile?.gender as Gender | undefined),
+  );
+
+  const myLikesFiltered = myLikes.filter((m) =>
+    dropGender === (m.target_profile?.gender as Gender | undefined),
+  );
+
+  const likedMeFiltered = likedMe.filter((m) =>
+    dropGender === (m.from_profile?.gender as Gender | undefined),
+  );
+
+  const emptyFeed =
+    mutualsFiltered.length === 0 &&
+    myLikesFiltered.length === 0 &&
+    likedMeFiltered.length === 0;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -98,15 +113,15 @@ export function MatchesFeed() {
         </p>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pb-4">
-        {mutuals.length > 0 && (
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pb-6 pt-1">
+        {mutualsFiltered.length > 0 && (
           <section>
             <h3 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              Mutual Matches ({mutuals.length})
+              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+              Mutual Matches ({mutualsFiltered.length})
             </h3>
             <div className="space-y-2">
-              {mutuals.map((m) => {
+              {mutualsFiltered.map((m) => {
                 const profile = m.target_profile;
                 if (!profile) return null;
                 return (
@@ -140,16 +155,16 @@ export function MatchesFeed() {
           </section>
         )}
 
-        {myLikes.length > 0 && (
+        {myLikesFiltered.length > 0 && (
           <section>
             <h3 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-orange-400">
               <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
               </svg>
-              You Liked ({myLikes.length})
+              You Liked ({myLikesFiltered.length})
             </h3>
             <div className="space-y-2">
-              {myLikes.filter((m) => !mutuals.some((mu) => mu.target_id === m.target_id)).map((m) => {
+              {myLikesFiltered.filter((m) => !mutualsFiltered.some((mu) => mu.target_id === m.target_id)).map((m) => {
                 const profile = m.target_profile;
                 if (!profile) return null;
                 return (
@@ -180,16 +195,16 @@ export function MatchesFeed() {
           </section>
         )}
 
-        {likedMe.length > 0 && (
+        {likedMeFiltered.length > 0 && (
           <section>
             <h3 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-rose-400">
               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 12H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              Liked You ({likedMe.length})
+              Liked You ({likedMeFiltered.length})
             </h3>
             <div className="space-y-2">
-              {likedMe.filter((m) => !mutuals.some((mu) => mu.target_id === m.user_id)).map((m) => {
+              {likedMeFiltered.filter((m) => !mutualsFiltered.some((mu) => mu.user_id === m.user_id)).map((m) => {
                 const profile = m.from_profile;
                 if (!profile) return null;
                 return (
@@ -220,49 +235,7 @@ export function MatchesFeed() {
           </section>
         )}
 
-        <section>
-          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            This Week&apos;s Drop ({thisWeekProfiles.length})
-          </h3>
-          <div className="space-y-2">
-            {thisWeekProfiles.map((p) => {
-              const alreadyLiked = myLikes.some((m) => m.target_id === p.id);
-              return (
-                <div
-                  key={p.id}
-                  className={`flex items-center gap-3 rounded-2xl border p-3 ${
-                    alreadyLiked 
-                      ? "border-zinc-800/50 bg-zinc-900/30 opacity-60" 
-                      : "border-zinc-800 bg-zinc-900/60"
-                  }`}
-                >
-                  <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-full border border-zinc-700">
-                    {p.avatar_url ? (
-                      <Image src={p.avatar_url} alt="" fill className="object-cover" sizes="48px" />
-                    ) : (
-                      <div className="h-full w-full bg-zinc-800" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-white">{p.full_name}</p>
-                    <p className="text-[11px] text-zinc-500">
-                      {alreadyLiked ? "You already liked them" : "In your weekly drop"}
-                    </p>
-                  </div>
-                  <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-medium uppercase tracking-wide ${
-                    alreadyLiked 
-                      ? "bg-zinc-800/50 text-zinc-600" 
-                      : "bg-zinc-800 text-zinc-400"
-                  }`}>
-                    {alreadyLiked ? "Liked" : "Dropped"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {myLikes.length === 0 && likedMe.length === 0 && thisWeekProfiles.length === 0 && (
+        {emptyFeed && (
           <div className="flex flex-col items-center justify-center py-12">
             <div className="h-16 w-16 rounded-full bg-zinc-800/50 flex items-center justify-center mb-4">
               <svg className="h-8 w-8 text-zinc-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -270,7 +243,7 @@ export function MatchesFeed() {
               </svg>
             </div>
             <p className="text-sm font-medium text-zinc-400">No matches yet</p>
-            <p className="mt-1 text-xs text-zinc-600">Start swiping to find your people!</p>
+            <p className="mt-1 text-xs text-zinc-600">Like someone in your weekly drop to get started!</p>
           </div>
         )}
       </div>

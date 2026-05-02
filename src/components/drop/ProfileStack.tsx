@@ -2,148 +2,43 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import Image from "next/image";
-import { useCallback, useEffect, useState, useTransition } from "react";
-import { toast } from "sonner";
-import { preferenceTagLabel } from "@/lib/algo";
-import { processFeedback } from "@/lib/preferenceFeedback";
-import { useDevUser } from "@/contexts/DevUserContext";
-import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
-import type { ProfileRow } from "@/lib/types/database";
+import { useDiscovery } from "@/hooks/useDiscovery";
+import type { ProfileRow, Gender } from "@/lib/types/database";
 import { RejectionModal } from "@/components/drop/RejectionModal";
 
 interface ProfileStackProps {
   onViewProfile?: (profile: ProfileRow) => void;
+  viewerGender: Gender;
+  viewerProfile: ProfileRow | null;
 }
 
-const CALIBRATING_MS = 1000;
-const PASS_SQUASH_MS = 280;
-
-export function ProfileStack({ onViewProfile }: ProfileStackProps) {
-  const { userId, switchVersion } = useDevUser();
-  const supabase = useSupabaseBrowser();
-  const [profiles, setProfiles] = useState<ProfileRow[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [direction, setDirection] = useState<1 | -1>(1);
-  const [modal, setModal] = useState<{ open: boolean; target: ProfileRow | null }>({
-    open: false,
-    target: null,
-  });
-  const [loaded, setLoaded] = useState(false);
-  const [passSquash, setPassSquash] = useState(false);
-  const [calibrating, setCalibrating] = useState(false);
-  const [, startTransition] = useTransition();
-
-  const load = useCallback(async () => {
-    if (!supabase) {
-      setLoaded(false);
-      return;
-    }
-    
-    const { data: existingMatches } = await supabase
-      .from("matches")
-      .select("target_id")
-      .eq("user_id", userId);
-    
-    const matchedIds = (existingMatches ?? []).map((m) => m.target_id);
-    
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("*")
-      .neq("id", userId)
-      .order("last_drop_at", { ascending: true })
-      .limit(10);
-
-    if (error) {
-      startTransition(() => {
-        setProfiles([]);
-        setLoaded(true);
-      });
-      return;
-    }
-
-    const available = (data as ProfileRow[]).filter(
-      (p) => !matchedIds.includes(p.id)
-    );
-    const slice = available.slice(0, 3);
-    startTransition(() => {
-      setProfiles(slice);
-      setCurrentIndex(0);
-      setLoaded(true);
-    });
-  }, [supabase, userId, startTransition]);
-
-  useEffect(() => {
-    startTransition(() => {
-      setProfiles([]);
-      setCurrentIndex(0);
-      setLoaded(false);
-      setModal({ open: false, target: null });
-      setPassSquash(false);
-      setCalibrating(false);
-    });
-    void load();
-  }, [load, switchVersion, startTransition]);
-
-  const currentProfile = profiles[currentIndex] ?? null;
-
-  const advanceAfterPause = useCallback(async () => {
-    setCalibrating(true);
-    await new Promise((r) => setTimeout(r, CALIBRATING_MS));
-    setCalibrating(false);
-    setDirection(1);
-    setCurrentIndex((i) => i + 1);
-  }, []);
-
-  const openPassModal = useCallback(async (target: ProfileRow) => {
-    setPassSquash(true);
-    await new Promise((r) => setTimeout(r, PASS_SQUASH_MS));
-    setModal({ open: true, target });
-  }, []);
-
-  const handlePassButton = () => {
-    if (!currentProfile || calibrating || modal.open) return;
-    void openPassModal(currentProfile);
-  };
-
-  const handleLike = useCallback(async () => {
-    if (calibrating || modal.open || !currentProfile || !supabase) return;
-    
-    await supabase.from("matches").insert({
-      user_id: userId,
-      target_id: currentProfile.id,
-      status: "liked",
-    });
-    
-    toast.success(`You liked ${currentProfile.full_name}!`);
-    setDirection(1);
-    void advanceAfterPause();
-  }, [advanceAfterPause, calibrating, modal.open, currentProfile, supabase, userId]);
-
-  const handleModalClose = () => {
-    setModal({ open: false, target: null });
-    setPassSquash(false);
-  };
-
-  const handleModalSubmit = async (reasonTag: string, details: string) => {
-    if (!supabase || !modal.target) return;
-    const target = modal.target;
-    const result = await processFeedback(supabase, {
-      userId,
-      rejectedId: target.id,
-      reasonTag,
-      details: details || null,
-    });
-    if (!result.ok) {
-      toast.error(result.error);
-      return;
-    }
-    toast.success(
-      `Algorithm tuned: prioritizing ${preferenceTagLabel(reasonTag)} for your next Drop.`,
-    );
-    setPassSquash(false);
-    setModal({ open: false, target: null });
-    await advanceAfterPause();
-  };
+/**
+ * Full-screen weekly drop stack: gestures, pass modal, and like control wired from {@link useDiscovery}.
+ * Business: this component is intentionally presentational orchestration only—ranking, RLHF persistence,
+ * and batching live in the hook so we can reuse or test discovery policy without UI coupling.
+ */
+export function ProfileStack({
+  onViewProfile,
+  viewerGender,
+  viewerProfile,
+}: ProfileStackProps) {
+  const {
+    supabase,
+    loaded,
+    profiles,
+    currentIndex,
+    currentProfile,
+    direction,
+    modal,
+    passSquash,
+    calibrating,
+    regenerating,
+    handlePassButton,
+    handleLike,
+    handleModalClose,
+    handleModalSubmit,
+    regenerateDrop,
+  } = useDiscovery({ viewerGender, viewerProfile });
 
   if (!supabase || !loaded) {
     return (
@@ -163,8 +58,19 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
         </div>
         <p className="text-xl font-semibold text-white">No one in your drop yet</p>
         <p className="mt-3 text-sm text-zinc-400">
-          Check back soon—your curated picks are coming.
+          {viewerGender === "male"
+            ? "Looking for women to match with you..."
+            : "Looking for men to match with you..."}
         </p>
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.98 }}
+          onClick={() => void regenerateDrop()}
+          disabled={regenerating}
+          className="mt-6 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-orange-500/30 disabled:opacity-50"
+        >
+          {regenerating ? "Generating..." : "Generate New Drop"}
+        </motion.button>
       </div>
     );
   }
@@ -179,8 +85,28 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
         </div>
         <p className="text-xl font-semibold text-white">That&apos;s everyone!</p>
         <p className="mt-3 text-sm text-zinc-400">
-          Your next drop arrives in a few days.
+          Your preferences have been tuned. Ready for a new drop?
         </p>
+        <p className="mt-2 text-xs text-zinc-500">
+          Next batch will be ranked using your updated algorithm weights.
+        </p>
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.98 }}
+          onClick={() => void regenerateDrop()}
+          disabled={regenerating}
+          className="mt-6 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-orange-500/30 disabled:opacity-50"
+        >
+          {regenerating ? "Generating..." : "Regenerate Drop"}
+        </motion.button>
+      </div>
+    );
+  }
+
+  if (!currentProfile) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        <div className="h-12 w-12 animate-pulse rounded-full bg-gradient-to-br from-orange-500 to-rose-500" />
       </div>
     );
   }
@@ -228,9 +154,9 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
               ) : (
                 <div className="h-full w-full bg-gradient-to-br from-zinc-800 to-zinc-900" />
               )}
-              
+
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent" />
-              
+
               {currentProfile.is_verified && (
                 <div className="absolute top-4 left-4 flex items-center gap-1.5 rounded-full bg-white/20 backdrop-blur-md px-3 py-1.5">
                   <svg className="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
@@ -239,7 +165,7 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
                   <span className="text-xs font-medium text-white">Verified</span>
                 </div>
               )}
-              
+
               <button
                 type="button"
                 onClick={() => onViewProfile?.(currentProfile)}
@@ -281,7 +207,7 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
         </AnimatePresence>
       </div>
 
-      <div className="relative z-[100] flex items-center justify-center gap-6 px-4 py-4 bg-zinc-950/95 rounded-t-3xl -mt-4">
+      <div className="relative z-[100] mt-3 flex shrink-0 items-center justify-center gap-6 rounded-t-3xl bg-zinc-950/95 px-4 pt-2 pb-3">
         <motion.button
           type="button"
           whileHover={{ scale: 1.05 }}
@@ -294,7 +220,7 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </motion.button>
-        
+
         <motion.button
           type="button"
           whileHover={{ scale: 1.05 }}
@@ -307,7 +233,7 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
             <path strokeLinecap="round" strokeLinejoin="round" d="M8.625 12a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375M21 12c0 4.556-4.03 8.25-9 8.25a9.764 9.764 0 01-2.555-.337A5.972 5.972 0 015.41 20.97a5.969 5.969 0 01-.474-.065 4.48 4.48 0 00.978-2.025c.09-.457-.133-.901-.467-1.226C3.93 16.178 3 14.189 3 12c0-4.556 4.03-8.25 9-8.25s9 3.694 9 8.25z" />
           </svg>
         </motion.button>
-        
+
         <motion.button
           type="button"
           whileHover={{ scale: 1.05 }}
@@ -322,19 +248,34 @@ export function ProfileStack({ onViewProfile }: ProfileStackProps) {
         </motion.button>
       </div>
 
-      <div className="relative z-[100] flex justify-center gap-2 pb-3 bg-zinc-950/95">
-        {profiles.map((p, i) => (
-          <div
-            key={p.id}
-            className={`h-1.5 rounded-full transition-all duration-300 ${
-              i === currentIndex 
-                ? "w-8 bg-gradient-to-r from-orange-500 to-rose-500" 
-                : i < currentIndex 
-                  ? "w-4 bg-zinc-600" 
-                  : "w-4 bg-zinc-800"
-            }`}
-          />
-        ))}
+      <div className="relative z-[100] flex shrink-0 flex-col items-center gap-3 bg-zinc-950/95 pb-4 pt-1">
+        <div className="flex justify-center gap-2">
+          {profiles.map((p, i) => (
+            <div
+              key={p.id}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                i === currentIndex
+                  ? "w-8 bg-gradient-to-r from-orange-500 to-rose-500"
+                  : i < currentIndex
+                    ? "w-4 bg-zinc-600"
+                    : "w-4 bg-zinc-800"
+              }`}
+            />
+          ))}
+        </div>
+
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.98 }}
+          onClick={() => void regenerateDrop()}
+          disabled={regenerating || calibrating}
+          className="flex items-center gap-2 rounded-full border border-zinc-700/50 bg-zinc-900/80 px-4 py-2 text-xs font-medium text-zinc-400 transition hover:border-orange-500/30 hover:text-orange-400 disabled:opacity-50"
+        >
+          <svg className={`h-4 w-4 ${regenerating ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+          </svg>
+          {regenerating ? "Regenerating..." : "New Batch (Demo)"}
+        </motion.button>
       </div>
 
       <RejectionModal

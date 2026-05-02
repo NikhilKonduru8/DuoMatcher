@@ -13,8 +13,11 @@ export interface ProcessFeedbackParams {
 }
 
 /**
- * Persists a mindful pass: match row, human-readable feedback, preference log,
- * and updated {@link AlgorithmWeights} on the acting user's profile.
+ * Persists a mindful pass as training-adjacent data: rejected `matches` row, `match_feedback` reason
+ * (RLHF-style supervised label), `preference_logs` before/after weights, and updated `algorithm_weights`.
+ * Business: Duo’s demo promises “your drop learns”; this is the write-path that makes that true—reason
+ * tags nudge interpretable pillars so we can later fine-tune rankers from logged human judgments, not
+ * only from implicit skips.
  */
 export async function processFeedback(
   supabase: SupabaseClient,

@@ -1,7 +1,12 @@
-/** Fixed demo profile IDs — must match supabase/migrations/00001_initial_schema.sql */
-export const DEMO_USER_A_ID = "11111111-1111-4111-8111-111111111101";
-export const DEMO_USER_B_ID = "22222222-2222-4222-8222-222222222202";
-export const DEMO_USER_C_ID = "33333333-3333-4333-8333-333333333303";
+/** Fixed demo profile IDs — must match supabase/migrations */
+export const DEMO_USER_A_ID = "11111111-1111-4111-8111-111111111101"; // Nikhil (male)
+export const DEMO_USER_B_ID = "66666666-6666-4666-8666-666666666606"; // Aisha Patel (female)
+export const DEMO_USER_C_ID = "77777777-7777-4777-8777-777777777707"; // Emma Thompson (female)
+
+/** Demo personas should see each other so switching accounts works for the demo */
+export function isOtherDemoPersona(_viewerId: string, _candidateId: string): boolean {
+  return false;
+}
 
 /** Live webcam vs static profile photo is harder than two studio shots; Luxand verify often lands ~0.55–0.85. */
 export const VERIFIED_SIMILARITY_THRESHOLD = 0.58;

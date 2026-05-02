@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import Image from "next/image";
 import { useCallback, useEffect, useState, useTransition } from "react";
+import { toast } from "sonner";
 import { DevSwitcher } from "@/components/dev/DevSwitcher";
 import { DevToolbar } from "@/components/dev/DevToolbar";
 import { BottomNav, type NavTab } from "@/components/nav/BottomNav";
@@ -13,9 +14,10 @@ import { VerificationPortal } from "@/components/verification/VerificationPortal
 import { useDevUser } from "@/contexts/DevUserContext";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
 import { parseAlgorithmWeights } from "@/lib/algo";
-import type { NotificationRow, ProfileRow } from "@/lib/types/database";
+import { resolveDemoViewerGender } from "@/lib/demoGender";
+import type { NotificationRow, ProfileRow, PersonaContext } from "@/lib/types/database";
 
-type AppStep = "verify" | "drop" | "profile-detail" | "matches" | "my-profile";
+type AppStep = "verify" | "drop" | "profile-detail" | "matches" | "my-profile" | "add-info";
 
 interface ProfileNudge {
   id: string;
@@ -34,6 +36,9 @@ export function HomePage() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [nudges, setNudges] = useState<ProfileNudge[]>([]);
+  const [selectedNudge, setSelectedNudge] = useState<ProfileNudge | null>(null);
+  const [addInfoText, setAddInfoText] = useState("");
+  const [savingInfo, setSavingInfo] = useState(false);
   const [, startTransition] = useTransition();
 
   useEffect(() => {
@@ -124,9 +129,11 @@ export function HomePage() {
   }, [supabase, userId]);
 
   const handleVerified = () => {
+    // Update local state immediately to avoid race condition with database read
+    setMe((prev) => (prev ? { ...prev, is_verified: true } : prev));
     setStep("drop");
     setActiveTab("home");
-    void loadMe();
+    void loadNotifications();
   };
 
   const handleViewProfile = (profile: ProfileRow) => {
@@ -159,9 +166,91 @@ export function HomePage() {
     }
   };
 
+  const handleAddInfoToNudge = (nudge: ProfileNudge) => {
+    setSelectedNudge(nudge);
+    setAddInfoText("");
+    setStep("add-info");
+  };
+
+  const handleSaveInfo = async () => {
+    if (!supabase || !me || !selectedNudge || !addInfoText.trim()) return;
+    
+    setSavingInfo(true);
+    try {
+      const currentContext = me.persona_context || {};
+      const currentTopics = (currentContext.topics as string[]) || [];
+      const newTopics = [...new Set([...currentTopics, ...selectedNudge.topics])];
+      
+      const currentFacts = (currentContext.facts as string[]) || [];
+      const newFacts = [...currentFacts, addInfoText.trim()];
+      
+      const updatedContext: PersonaContext = {
+        ...currentContext,
+        topics: newTopics,
+        facts: newFacts,
+      };
+      
+      await supabase
+        .from("profiles")
+        .update({ persona_context: updatedContext })
+        .eq("id", userId);
+      
+      await supabase
+        .from("profile_nudges")
+        .delete()
+        .eq("id", selectedNudge.id);
+      
+      setNudges((prev) => prev.filter((n) => n.id !== selectedNudge.id));
+      setMe((prev) => prev ? { ...prev, persona_context: updatedContext } : prev);
+      
+      toast.success("Info added to your AI Shadow!");
+      setSelectedNudge(null);
+      setAddInfoText("");
+      setStep("my-profile");
+    } catch (err) {
+      console.error("Error saving info:", err);
+      toast.error("Failed to save info");
+    } finally {
+      setSavingInfo(false);
+    }
+  };
+
+  const handleDismissNudge = async (nudge: ProfileNudge) => {
+    if (!supabase) return;
+    
+    try {
+      await supabase
+        .from("profile_nudges")
+        .delete()
+        .eq("id", nudge.id);
+      
+      setNudges((prev) => prev.filter((n) => n.id !== nudge.id));
+      toast.success("Notification dismissed");
+    } catch (err) {
+      console.error("Error dismissing nudge:", err);
+    }
+  };
+
+  const handleDismissNotification = async (notif: NotificationRow) => {
+    if (!supabase) return;
+    
+    try {
+      await supabase
+        .from("notifications")
+        .delete()
+        .eq("id", notif.id);
+      
+      setNotifications((prev) => prev.filter((n) => n.id !== notif.id));
+    } catch (err) {
+      console.error("Error dismissing notification:", err);
+    }
+  };
+
   const showNav = step !== "verify";
   const showAlgoToolbar = Boolean(me?.is_verified) && showNav && step !== "profile-detail";
   const liveWeights = parseAlgorithmWeights(me?.algorithm_weights);
+  const viewerGender = resolveDemoViewerGender(userId, me?.gender);
+  const dropBottomPad = showAlgoToolbar ? "pb-[12.5rem]" : "pb-28";
 
   return (
     <div className="flex h-full w-full max-w-md flex-col">
@@ -214,22 +303,30 @@ export function HomePage() {
               exit={{ opacity: 0 }}
               className="flex h-full flex-col"
             >
-              <header className="shrink-0 px-4 py-4">
-                <div className="flex items-center justify-between">
-                  <div>
+              <header className="shrink-0 px-4 pb-3 pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-orange-400/80">
                       Duo
                     </p>
-                    <h1 className="mt-1 text-xl font-bold text-white">This Week&apos;s Drop</h1>
+                    <h1 className="mt-1 truncate text-xl font-bold text-white">
+                      This Week&apos;s Drop
+                    </h1>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="text-xs text-zinc-400">3 new matches</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                    <span className="text-xs text-zinc-400">3 curated picks</span>
                   </div>
                 </div>
               </header>
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pb-2">
-                <ProfileStack onViewProfile={handleViewProfile} />
+              <div
+                className={`flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-1 ${dropBottomPad}`}
+              >
+                <ProfileStack
+                  onViewProfile={handleViewProfile}
+                  viewerGender={viewerGender}
+                  viewerProfile={me}
+                />
               </div>
             </motion.div>
           )}
@@ -256,9 +353,90 @@ export function HomePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="flex h-full flex-col overflow-hidden"
+              className={`flex h-full flex-col overflow-hidden ${dropBottomPad}`}
             >
-              <MatchesFeed />
+              <MatchesFeed viewerGender={viewerGender} />
+            </motion.div>
+          )}
+
+          {step === "add-info" && selectedNudge && (
+            <motion.div
+              key="add-info"
+              initial={{ opacity: 0, x: 50 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -50 }}
+              className="flex h-full flex-col"
+            >
+              <header className="flex items-center gap-3 px-4 py-4 border-b border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNudge(null);
+                    setStep("my-profile");
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800/60 text-zinc-400 hover:text-white"
+                >
+                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                  </svg>
+                </button>
+                <div>
+                  <h1 className="text-lg font-bold text-white">Add Info to AI Shadow</h1>
+                  <p className="text-xs text-zinc-400">
+                    {selectedNudge.from_profile?.full_name || "Someone"} asked about this
+                  </p>
+                </div>
+              </header>
+              
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <div className="rounded-2xl bg-amber-500/10 border border-amber-500/20 p-4">
+                  <p className="text-sm text-amber-200">
+                    Topic: <span className="font-semibold">{selectedNudge.topics.join(", ")}</span>
+                  </p>
+                  <p className="mt-2 text-xs text-amber-300/70">
+                    Share something about this topic so your AI Shadow can answer similar questions in the future.
+                  </p>
+                </div>
+                
+                <div>
+                  <label htmlFor="add-info-text" className="block text-xs font-medium text-zinc-400 mb-2">
+                    Your response
+                  </label>
+                  <textarea
+                    id="add-info-text"
+                    value={addInfoText}
+                    onChange={(e) => setAddInfoText(e.target.value)}
+                    placeholder={`Tell your AI Shadow about ${selectedNudge.topics.join(", ")}...`}
+                    rows={6}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:border-orange-500/50 focus:outline-none focus:ring-1 focus:ring-orange-500/50 resize-none"
+                  />
+                  <p className="mt-2 text-[10px] text-zinc-600">
+                    Example: &quot;I love hiking on weekends, especially in Marin. My favorite trails are...&quot;
+                  </p>
+                </div>
+              </div>
+              
+              <div className="p-5 border-t border-zinc-800 space-y-3">
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.98 }}
+                  disabled={savingInfo || addInfoText.trim().length < 10}
+                  onClick={() => void handleSaveInfo()}
+                  className="w-full rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 py-3.5 text-sm font-semibold text-white shadow-lg shadow-orange-500/20 disabled:opacity-50"
+                >
+                  {savingInfo ? "Saving..." : "Save to AI Shadow"}
+                </motion.button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNudge(null);
+                    setStep("my-profile");
+                  }}
+                  className="w-full rounded-xl py-2.5 text-sm text-zinc-500 hover:text-zinc-300"
+                >
+                  Cancel
+                </button>
+              </div>
             </motion.div>
           )}
 
@@ -268,7 +446,7 @@ export function HomePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="flex h-full flex-col overflow-y-auto pb-24"
+              className={`flex h-full flex-col overflow-y-auto ${showAlgoToolbar ? "pb-[12.5rem]" : "pb-28"}`}
             >
               {me && (
                 <>
@@ -310,7 +488,7 @@ export function HomePage() {
                             Notifications ({notifications.length + nudges.length})
                           </h3>
                         </div>
-                        <div className="space-y-2">
+                        <div className="space-y-3">
                           {nudges.map((nudge) => (
                             <div key={nudge.id} className="rounded-xl bg-zinc-900/80 p-3">
                               <p className="text-sm text-zinc-200">
@@ -320,14 +498,34 @@ export function HomePage() {
                                 {" "}wanted to know more about:{" "}
                                 <span className="text-amber-300">{nudge.topics.join(", ")}</span>
                               </p>
-                              <p className="mt-1 text-xs text-zinc-500">
-                                Add more info to your AI Shadow!
-                              </p>
+                              <div className="mt-3 flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddInfoToNudge(nudge)}
+                                  className="flex-1 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 px-3 py-2 text-xs font-semibold text-white"
+                                >
+                                  Add Info
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDismissNudge(nudge)}
+                                  className="rounded-lg border border-zinc-700 bg-zinc-800/50 px-3 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200"
+                                >
+                                  Ignore
+                                </button>
+                              </div>
                             </div>
                           ))}
                           {notifications.map((notif) => (
                             <div key={notif.id} className="rounded-xl bg-zinc-900/80 p-3">
                               <p className="text-sm text-zinc-200">{notif.message}</p>
+                              <button
+                                type="button"
+                                onClick={() => void handleDismissNotification(notif)}
+                                className="mt-2 text-xs text-zinc-500 hover:text-zinc-300"
+                              >
+                                Dismiss
+                              </button>
                             </div>
                           ))}
                         </div>

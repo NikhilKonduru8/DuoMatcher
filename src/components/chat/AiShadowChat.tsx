@@ -2,7 +2,9 @@
 
 import { motion } from "framer-motion";
 import { useRef, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { useDevUser } from "@/contexts/DevUserContext";
+import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
 import type {
   ProfileRow,
   ShadowChatApiResponse,
@@ -14,8 +16,26 @@ interface AiShadowChatProps {
   onUnansweredTopic?: (topic: string) => void;
 }
 
+/** PostgrestError often has non-enumerable fields—console.error(err) shows `{}` in Next dev. */
+function describeSupabaseError(err: unknown): string | null {
+  if (err == null) return null;
+  if (typeof err === "object" && err !== null) {
+    const o = err as Record<string, unknown>;
+    const msg = typeof o.message === "string" ? o.message.trim() : "";
+    if (msg) return msg;
+    const details = typeof o.details === "string" ? o.details.trim() : "";
+    if (details) return details;
+    const hint = typeof o.hint === "string" ? o.hint.trim() : "";
+    if (hint) return hint;
+    const code = typeof o.code === "string" ? o.code.trim() : "";
+    if (code) return `Error code: ${code}`;
+  }
+  return null;
+}
+
 export function AiShadowChat({ target, onUnansweredTopic }: AiShadowChatProps) {
   const { userId } = useDevUser();
+  const supabase = useSupabaseBrowser();
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ShadowMessage[]>([]);
   const [busy, setBusy] = useState(false);
@@ -79,12 +99,52 @@ export function AiShadowChat({ target, onUnansweredTopic }: AiShadowChatProps) {
         ]);
       } else {
         onUnansweredTopic?.(payload.topic);
+        const topic = payload.topic;
+        if (!supabase) {
+          toast.error("Supabase is not configured (check .env.local).");
+        } else {
+          const msg = `Someone is curious about ${topic}, but your AI Shadow didn't know the answer. Update your profile to help them get to know you!`;
+          const [notifRes, nudgeRes] = await Promise.all([
+            supabase.from("notifications").insert({
+              user_id: target.id,
+              message: msg,
+              is_read: false,
+            }),
+            supabase.from("profile_nudges").insert({
+              target_profile_id: target.id,
+              from_user_id: userId,
+              topics: [topic],
+            }),
+          ]);
+          const notifOk = !notifRes.error;
+          const nudgeOk = !nudgeRes.error;
+          if (notifOk && nudgeOk) {
+            toast.success(`${target.full_name} will see this on their profile.`);
+          } else if (notifOk || nudgeOk) {
+            const failedLabel = !notifOk ? "notification" : "profile nudge";
+            const reason =
+              describeSupabaseError(notifRes.error) ??
+              describeSupabaseError(nudgeRes.error) ??
+              "unknown error";
+            console.error(
+              `[AiShadowChat] knowledge_gap: ${failedLabel} insert failed:`,
+              reason,
+            );
+            toast.success(`${target.full_name} will see the update on their profile.`);
+            toast.error(`Could not save ${failedLabel}: ${reason}`);
+          } else {
+            const a = describeSupabaseError(notifRes.error);
+            const b = describeSupabaseError(nudgeRes.error);
+            console.error("[AiShadowChat] knowledge_gap: both inserts failed.", a ?? "", b ?? "");
+            toast.error(a ?? b ?? "Could not save the nudge—check Supabase RLS.");
+          }
+        }
         setMessages((m) => [
           ...m,
           {
             id: crypto.randomUUID(),
             role: "assistant",
-            content: `Hmm, I don't have enough info about "${payload.topic}" from what ${target.full_name} has shared with me. If you skip, they'll get a friendly nudge to add more about this!`,
+            content: `Hmm, I don't have enough info about "${payload.topic}" from what ${target.full_name} has shared with me. They'll get a nudge to add more about this!`,
             isUnanswered: true,
             topic: payload.topic,
           },

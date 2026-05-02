@@ -8,11 +8,14 @@ export type AlgorithmWeightsRow = {
   lifestyle_vibe: number;
 };
 
+export type Gender = "male" | "female";
+
 export interface ProfileRow {
   id: string;
   full_name: string;
   avatar_url: string | null;
   is_verified: boolean;
+  gender?: Gender | null;
   persona_context: PersonaContext;
   last_drop_at: string | null;
   algorithm_weights?: AlgorithmWeightsRow | null;

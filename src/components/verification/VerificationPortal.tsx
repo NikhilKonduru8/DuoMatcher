@@ -185,7 +185,7 @@ export function VerificationPortal({ profile, onVerified }: VerificationPortalPr
               audio={false}
               mirrored={false}
               screenshotFormat="image/jpeg"
-              className="h-full w-full object-cover"
+              className="h-full w-full -scale-x-100 object-cover"
               videoConstraints={{ facingMode: "user", width: 720, height: 720 }}
             />
           </div>
