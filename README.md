@@ -78,14 +78,6 @@ Never commit `.env.local` or real secrets.
 - `src/services/` — Luxand, verification, AI shadow orchestration
 - `supabase/migrations/` — Postgres schema and RLS for the demo
 
-## Pushing to GitHub
-
-Local-only **agent** notes (`AGENTS.md`, `CLAUDE.md`, etc.) are listed in `.gitignore` so they are not committed. If you ever committed them before adding those rules, stop tracking them once without deleting local files:
-
-```bash
-git rm --cached AGENTS.md CLAUDE.md 2>/dev/null || true
-```
-
 ## License / use
 
 Private take-home; not licensed for redistribution unless your agreement with Ditto says otherwise.
