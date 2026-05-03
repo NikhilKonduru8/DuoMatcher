@@ -105,6 +105,8 @@ export interface ShadowChatApiResponse {
   payload?: ShadowLlmStructuredResponse;
   error?: string;
   rateLimited?: boolean;
+  /** When true, knowledge-gap DB rows were written server-side (service role); client should not insert again. */
+  knowledgeGapPersisted?: boolean;
 }
 
 export type KnowledgeGapTrigger = "KNOWLEDGE_GAP";

@@ -100,7 +100,11 @@ export function AiShadowChat({ target, onUnansweredTopic }: AiShadowChatProps) {
       } else {
         onUnansweredTopic?.(payload.topic);
         const topic = payload.topic;
-        if (!supabase) {
+        const serverPersisted = data.knowledgeGapPersisted === true;
+
+        if (serverPersisted) {
+          toast.success(`${target.full_name} will see this on their profile.`);
+        } else if (!supabase) {
           toast.error("Supabase is not configured (check .env.local).");
         } else {
           const msg = `Someone is curious about ${topic}, but your AI Shadow didn't know the answer. Update your profile to help them get to know you!`;
@@ -136,7 +140,11 @@ export function AiShadowChat({ target, onUnansweredTopic }: AiShadowChatProps) {
             const a = describeSupabaseError(notifRes.error);
             const b = describeSupabaseError(nudgeRes.error);
             console.error("[AiShadowChat] knowledge_gap: both inserts failed.", a ?? "", b ?? "");
-            toast.error(a ?? b ?? "Could not save the nudge—check Supabase RLS.");
+            toast.error(
+              a ??
+                b ??
+                "Could not save the nudge—apply migration 00006_notifications_knowledge_gap_rls.sql or set SUPABASE_SERVICE_ROLE_KEY.",
+            );
           }
         }
         setMessages((m) => [

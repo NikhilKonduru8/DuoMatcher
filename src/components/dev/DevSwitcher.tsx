@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { DEFAULT_ALGORITHM_WEIGHTS, normalizeWeightsToSum } from "@/lib/algo";
 import { useDevUser } from "@/contexts/DevUserContext";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
 
@@ -14,6 +15,7 @@ export function DevSwitcher() {
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [weightsResetting, setWeightsResetting] = useState(false);
 
   const closeAll = useCallback(() => {
     setProfileMenuOpen(false);
@@ -48,6 +50,26 @@ export function DevSwitcher() {
       window.location.reload();
     }
   }, [supabase, userId, isVerified]);
+
+  const resetAlgorithmWeights = useCallback(async () => {
+    if (!supabase) return;
+    setWeightsResetting(true);
+    try {
+      const next = normalizeWeightsToSum({ ...DEFAULT_ALGORITHM_WEIGHTS });
+      const { error } = await supabase
+        .from("profiles")
+        .update({ algorithm_weights: next })
+        .eq("id", userId);
+      if (error) {
+        toast.error("Failed to reset algorithm weights");
+      } else {
+        toast.success("Live algorithm reset — all pillars back to 0.50");
+        closeAll();
+      }
+    } finally {
+      setWeightsResetting(false);
+    }
+  }, [supabase, userId, closeAll]);
 
   const resetDemoData = useCallback(async () => {
     if (!supabase) return;
@@ -165,6 +187,15 @@ export function DevSwitcher() {
                     />
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => void resetAlgorithmWeights()}
+                  disabled={weightsResetting}
+                  className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+                >
+                  {weightsResetting ? "Resetting…" : "Reset algorithm weights"}
+                </button>
 
                 <button
                   type="button"

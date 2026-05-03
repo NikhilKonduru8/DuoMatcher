@@ -53,9 +53,11 @@ export function MatchesFeed({ viewerGender }: MatchesFeedProps) {
     }
   }, [supabase, userId, startTransition]);
 
+  /* eslint-disable react-hooks/set-state-in-effect -- hydrate matches from Supabase */
   useEffect(() => {
     void load();
   }, [load, switchVersion]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
     if (!supabase) return;

@@ -6,7 +6,12 @@ import Image from "next/image";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import Webcam from "react-webcam";
 import { toast } from "sonner";
-import { VERIFIED_SIMILARITY_THRESHOLD } from "@/lib/constants";
+import {
+  DEMO_USER_A_ID,
+  DEMO_USER_B_ID,
+  DEMO_USER_C_ID,
+  VERIFIED_SIMILARITY_THRESHOLD,
+} from "@/lib/constants";
 import { useDevUser } from "@/contexts/DevUserContext";
 import { useProfileVerificationChannel } from "@/hooks/useProfileVerificationChannel";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
@@ -15,6 +20,24 @@ import type { ProfileRow, VerificationApiResponse } from "@/lib/types/database";
 interface VerificationPortalProps {
   profile: ProfileRow | null;
   onVerified?: () => void;
+}
+
+const DEMO_SCAN_MS = 3000;
+
+function isDemoPersonaUser(userId: string): boolean {
+  return (
+    userId === DEMO_USER_A_ID ||
+    userId === DEMO_USER_B_ID ||
+    userId === DEMO_USER_C_ID
+  );
+}
+
+/** When true, demo personas call Luxand; otherwise they use a timed mock (Nikhil passes; others fail). */
+function shouldUseLuxandForDemoPersonas(): boolean {
+  return (
+    typeof process !== "undefined" &&
+    process.env.NEXT_PUBLIC_USE_LUXAND_FACE_VERIFY === "true"
+  );
 }
 
 export function VerificationPortal({ profile, onVerified }: VerificationPortalProps) {
@@ -58,6 +81,41 @@ export function VerificationPortal({ profile, onVerified }: VerificationPortalPr
         setShowSkip(true);
         return;
       }
+
+      const demoPersona = isDemoPersonaUser(userId);
+      if (demoPersona && !shouldUseLuxandForDemoPersonas()) {
+        setStatus("Scanning…");
+        await new Promise((r) => setTimeout(r, DEMO_SCAN_MS));
+        const isNikhil = userId === DEMO_USER_A_ID;
+        if (isNikhil) {
+          void confetti({
+            particleCount: 90,
+            spread: 65,
+            origin: { y: 0.7 },
+            colors: ["#f97316", "#f43f5e", "#ffffff"],
+          });
+          setStatus("You're verified!");
+          if (supabase) {
+            const { error } = await supabase
+              .from("profiles")
+              .update({ is_verified: true })
+              .eq("id", userId);
+            if (error) console.error(error);
+            else {
+              setLocalVerified(true);
+              onVerified?.();
+            }
+          }
+        } else {
+          setStatus(
+            "This face doesn't match the profile photo—we can't verify you as this person.",
+          );
+          setFailedAttempts((f) => f + 1);
+          setShowSkip(true);
+        }
+        return;
+      }
+
       const res = await fetch("/api/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

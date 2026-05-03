@@ -1,9 +1,18 @@
 import type { AlgorithmWeights } from "@/lib/algo";
 import { DEFAULT_ALGORITHM_WEIGHTS, parseAlgorithmWeights } from "@/lib/algo";
-import { DEMO_USER_B_ID, DEMO_USER_C_ID } from "@/lib/constants";
+import {
+  DEMO_USER_A_ID,
+  DEMO_USER_B_ID,
+  DEMO_USER_C_ID,
+} from "@/lib/constants";
 import type { PersonaContext, ProfileRow } from "@/lib/types/database";
 
-const SWITCHABLE_DEMO_IDS = new Set([DEMO_USER_B_ID, DEMO_USER_C_ID]);
+/** Nikhil, Aisha, Emma — same accounts as the bottom-left persona switcher. */
+const DEMO_PERSONA_IDS = new Set([
+  DEMO_USER_A_ID,
+  DEMO_USER_B_ID,
+  DEMO_USER_C_ID,
+]);
 
 const SF_METROS = [
   "san francisco",
@@ -165,9 +174,9 @@ export function rankDropProfiles(
   const decorated = candidates.map((c) => ({
     c,
     s: scoreCandidate(viewer, c, weights),
-    isDemo: SWITCHABLE_DEMO_IDS.has(c.id),
+    isDemo: DEMO_PERSONA_IDS.has(c.id),
   }));
-  // Switchable demo personas appear first for demo account switching
+  // Switchable demo personas appear first so matches are people you can jump to via ◇ / N
   decorated.sort((a, b) => {
     if (a.isDemo !== b.isDemo) return a.isDemo ? -1 : 1;
     if (b.s !== a.s) return b.s - a.s;

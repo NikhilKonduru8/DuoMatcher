@@ -33,8 +33,10 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
-.Claude.md
-.Agents.md
+# Agent / AI assistant context files (local only — do not publish)
+AGENTS.md
+AGENT.md
+CLAUDE.md
 
 # vercel
 .vercel

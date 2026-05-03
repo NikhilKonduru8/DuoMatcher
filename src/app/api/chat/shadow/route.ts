@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { RATE_LIMITS } from "@/lib/constants";
 import { checkRateLimit } from "@/lib/rateLimit";
+import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import type { PersonaContext, ShadowChatApiResponse } from "@/lib/types/database";
 import { runShadowTurn } from "@/services/aiShadowService";
 
@@ -13,6 +14,41 @@ interface ShadowRequestBody {
   persona: PersonaContext;
   userMessage: string;
   history: { role: "user" | "assistant"; content: string }[];
+}
+
+async function persistKnowledgeGap(
+  targetProfileId: string,
+  fromUserId: string,
+  topic: string,
+): Promise<boolean> {
+  let admin: ReturnType<typeof createAdminSupabaseClient>;
+  try {
+    admin = createAdminSupabaseClient();
+  } catch {
+    return false;
+  }
+  const message = `Someone is curious about ${topic}, but your AI Shadow didn't know the answer. Update your profile to help them get to know you!`;
+  const [notif, nudge] = await Promise.all([
+    admin.from("notifications").insert({
+      user_id: targetProfileId,
+      message,
+      is_read: false,
+    }),
+    admin.from("profile_nudges").insert({
+      target_profile_id: targetProfileId,
+      from_user_id: fromUserId,
+      topics: [topic],
+    }),
+  ]);
+  if (notif.error || nudge.error) {
+    console.error(
+      "[shadow] knowledge_gap persist:",
+      notif.error?.message ?? notif.error,
+      nudge.error?.message ?? nudge.error,
+    );
+    return false;
+  }
+  return true;
 }
 
 export async function POST(req: NextRequest) {
@@ -55,10 +91,20 @@ export async function POST(req: NextRequest) {
       history: body.history,
     });
 
-    // Knowledge-gap rows are inserted from the browser (see AiShadowChat) so demos work
-    // without SUPABASE_SERVICE_ROLE_KEY and stay visible under RLS.
+    let knowledgeGapPersisted = false;
+    if (payload.type === "knowledge_gap") {
+      knowledgeGapPersisted = await persistKnowledgeGap(
+        body.targetProfileId,
+        body.clientKey,
+        payload.topic,
+      );
+    }
 
-    return NextResponse.json({ ok: true, payload } satisfies ShadowChatApiResponse);
+    return NextResponse.json({
+      ok: true,
+      payload,
+      knowledgeGapPersisted,
+    } satisfies ShadowChatApiResponse);
   } catch (e) {
     const message = e instanceof Error ? e.message : "Shadow chat failed";
     return NextResponse.json(

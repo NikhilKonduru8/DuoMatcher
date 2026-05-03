@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { isOtherDemoPersona } from "@/lib/constants";
 import { useDevUser } from "@/contexts/DevUserContext";
 import { useSupabaseBrowser } from "@/hooks/useSupabaseBrowser";
 import { parseAlgorithmWeights } from "@/lib/algo";
@@ -53,7 +52,7 @@ export function useDiscovery({
   }, [viewerProfile?.algorithm_weights, viewerProfile]);
 
   /**
-   * Fetches opposite-gender profiles, excludes prior matches and demo persona pairs, ranks by live weights.
+   * Fetches opposite-gender profiles (including other demo personas), excludes prior matches, ranks by live weights.
    * Business: “fresh” weekly surface area is simulated by `last_drop_at` ordering plus ranking so the
    * user always sees personas aligned to their current pillar weights, not a static SQL sort.
    */
@@ -92,8 +91,7 @@ export function useDiscovery({
     const eligible = rawList.filter(
       (p) =>
         (p.gender as Gender | null | undefined) === targetGender &&
-        p.id !== userId &&
-        !isOtherDemoPersona(userId, p.id),
+        p.id !== userId,
     );
 
     weightsRef.current = parseAlgorithmWeights(viewerRef.current?.algorithm_weights);
