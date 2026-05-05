@@ -1,3 +1,13 @@
+/**
+ * AI Shadow HTTP API — Groq-backed chat with structured responses and knowledge-gap side effects.
+ *
+ * **Rate limiting:** Uses in-memory `checkRateLimit` keyed by `clientKey` (demo user id) or IP — soft cap
+ * to protect Groq spend in public demos (see `RATE_LIMITS.groq` in `constants.ts`).
+ *
+ * **503 vs 500:** Missing `GROQ_API_KEY` is configuration, not an application bug — 503 signals deploy/env issue.
+ * Provider errors bubble as 500 from the catch block after `runShadowTurn` throws.
+ */
+
 import { NextRequest, NextResponse } from "next/server";
 import { RATE_LIMITS } from "@/lib/constants";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -16,6 +26,15 @@ interface ShadowRequestBody {
   history: { role: "user" | "assistant"; content: string }[];
 }
 
+/**
+ * Persists a knowledge gap so the *target* profile owner can enrich their persona, not just the chatter.
+ *
+ * **Why admin client:** Inserts may need to bypass RLS for cross-user notifications/nudges in the demo schema.
+ *
+ * **Failure handling:** Missing admin credentials (no service key) returns `false` — the API still returns
+ * `ok: true` with the LLM payload; `knowledgeGapPersisted` tells the UI whether nudge creation succeeded.
+ * DB partial failure (notification vs nudge) is logged; both should succeed for a consistent inbox.
+ */
 async function persistKnowledgeGap(
   targetProfileId: string,
   fromUserId: string,
@@ -51,6 +70,12 @@ async function persistKnowledgeGap(
   return true;
 }
 
+/**
+ * POST /api/chat/shadow — validates body, rate-limits, runs `runShadowTurn`, optionally persists gaps.
+ *
+ * **Knowledge gap path:** When `payload.type === "knowledge_gap"`, we fan out to notifications + nudges
+ * in parallel for latency; failures are non-blocking for the chat response itself.
+ */
 export async function POST(req: NextRequest) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {

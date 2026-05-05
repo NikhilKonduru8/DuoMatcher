@@ -1,3 +1,15 @@
+/**
+ * Face verification API — live webcam capture vs on-profile reference, backed by Luxand.
+ *
+ * **Why Node runtime:** `verificationService` uses `sharp` (native) and filesystem reads for `/public` avatars;
+ * Edge would not support that toolchain.
+ *
+ * **Rate limiting:** In-memory key `luxand:${clientKey}` (or IP) caps spend on Luxand in open demos.
+ *
+ * **Status codes:** 503 for missing `LUXAND_API_KEY`; 429 for rate limit; 502 when Luxand returns a logical
+ * non-match (`result.ok === false`) so clients can distinguish infra errors (500) from “face didn’t match.”
+ */
+
 import { NextRequest, NextResponse } from "next/server";
 import { RATE_LIMITS } from "@/lib/constants";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -9,14 +21,20 @@ import {
 export const runtime = "nodejs";
 
 interface VerifyRequestBody {
-  /** base64 data URL or raw base64 jpeg */
+  /** Data URL or raw base64; normalized server-side to JPEG via Sharp before Luxand. */
   captureBase64: string;
+  /** Relative app path or absolute URL for the profile photo. */
   avatarUrl: string;
-  /** Stable id for demo rate limiting (e.g. profile id) */
+  /** Demo user id (or stable key) for per-user rate limits — avoids one IP starving others in QA. */
   clientKey: string;
 }
 
-/** Parses client data URLs into a Blob for Luxand without trusting arbitrary MIME from the browser. */
+/**
+ * Decodes base64 capture into a `Blob` for `compareFacesToSimilarityScore`.
+ *
+ * **Security / robustness:** MIME is taken from a data-URL prefix when present; otherwise defaults to JPEG.
+ * We do not execute or store the image beyond this request lifecycle.
+ */
 function base64ToBlob(data: string): Blob {
   const mimeMatch = data.match(/^data:(image\/[\w+.+-]+);base64,/i);
   const mime = mimeMatch?.[1] ?? "image/jpeg";
@@ -26,8 +44,10 @@ function base64ToBlob(data: string): Blob {
 }
 
 /**
- * Resolves stored avatar paths to an absolute URL the server can fetch or map to `/public`.
- * Business: demo profiles use relative paths; verification must load the same bytes a user sees in-app.
+ * Builds a URL the server can pass to `fetchImageAsBlob` (which optimizes same-origin paths via `public/`).
+ *
+ * **Why:** Client sends relative paths (`/avatars/...`); Node needs an absolute URL for the fetch fallback
+ * or consistent resolution with `new URL` in `fetchImageAsBlob`.
  */
 function absoluteAvatarUrl(req: NextRequest, avatarUrl: string): string {
   const u = avatarUrl.trim();
@@ -37,9 +57,13 @@ function absoluteAvatarUrl(req: NextRequest, avatarUrl: string): string {
 }
 
 /**
- * Face-verification API: rate-limits Luxand spend, loads the profile reference image, compares to live capture.
- * Business: proves “this session is the same human as the profile photo” before we show trust badges—
- * critical for anti-catfish positioning and for collecting high-trust engagement downstream.
+ * POST /api/verify — validates env and body, rate-limits, runs dual-path Luxand comparison.
+ *
+ * **Downstream:** `compareFacesToSimilarityScore` performs Sharp normalization then `tryLuxandSimilarityPost`
+ * + `luxandEnrollAndVerify` (see `verificationService.ts` / `luxand.ts`).
+ *
+ * **Unhandled errors:** Reference image load failures (missing file, bad URL) surface as 500 with message;
+ * Luxand business failures return 502 with `similarityScore` and provider error text when available.
  */
 export async function POST(req: NextRequest) {
   const token = process.env.LUXAND_API_KEY;

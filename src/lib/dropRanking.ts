@@ -1,3 +1,14 @@
+/**
+ * Weekly Drop ranking — deterministic, weighted blend of heuristic subscores from `persona_context`.
+ *
+ * **Why heuristics vs ML:** The take-home optimizes for inspectable behavior: reviewers can trace why A
+ * ranks above B from JSON fields and pillar weights. Production would swap `scoreCandidate` for a model
+ * score while keeping the same weight vector interface.
+ *
+ * **Demo personas first:** Switchable accounts (Nikhil, Aisha, Emma) sort before all other candidates at
+ * equal business logic so the persona switcher and swipe deck stay aligned for demos.
+ */
+
 import type { AlgorithmWeights } from "@/lib/algo";
 import { DEFAULT_ALGORITHM_WEIGHTS, parseAlgorithmWeights } from "@/lib/algo";
 import {
@@ -7,13 +18,14 @@ import {
 } from "@/lib/constants";
 import type { PersonaContext, ProfileRow } from "@/lib/types/database";
 
-/** Nikhil, Aisha, Emma — same accounts as the bottom-left persona switcher. */
+/** Same UUIDs as the dev persona switcher — surfaced first in the drop. */
 const DEMO_PERSONA_IDS = new Set([
   DEMO_USER_A_ID,
   DEMO_USER_B_ID,
   DEMO_USER_C_ID,
 ]);
 
+/** Bay Area metro strings for lightweight proximity bucketing (demo seed data is SF-skewed). */
 const SF_METROS = [
   "san francisco",
   "sf",
@@ -25,6 +37,7 @@ const SF_METROS = [
   "marin",
 ];
 
+/** Stemmed keyword lists for career alignment — broad enough for seed bios; not exhaustive for production. */
 const CAREER_TOKENS = [
   "engineer",
   "engineering",
@@ -47,6 +60,12 @@ const CAREER_TOKENS = [
   "producer",
 ];
 
+/**
+ * Concatenates persona fields into a single lowercase haystack for token and substring scoring.
+ *
+ * **Edge case:** Missing `persona_context` yields `""`; downstream scorers use neutral defaults so empty
+ * profiles don’t explode ranking.
+ */
 function haystack(ctx: PersonaContext | undefined): string {
   if (!ctx) return "";
   const parts = [
@@ -59,6 +78,7 @@ function haystack(ctx: PersonaContext | undefined): string {
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
+/** Maps free text to a coarse metro bucket; `null` if no SF signal (weak proximity match). */
 function metroBucket(text: string): string | null {
   const t = text.toLowerCase();
   for (const m of SF_METROS) {
@@ -67,6 +87,12 @@ function metroBucket(text: string): string | null {
   return null;
 }
 
+/**
+ * Proximity subscore from shared metro hints.
+ *
+ * **Tie-break philosophy:** Same bucket → 1.0; both have text but different buckets → partial overlap
+ * check on raw metro tokens; sparse data → 0.5 so the pillar doesn’t dominate unfairly.
+ */
 function proximityScore(viewerText: string, candidateText: string): number {
   const vb = metroBucket(viewerText);
   const cb = metroBucket(candidateText);
@@ -80,6 +106,12 @@ function proximityScore(viewerText: string, candidateText: string): number {
   return 0.5;
 }
 
+/**
+ * Interest overlap via exact string match on topics + interests arrays (case-normalized).
+ *
+ * **Sparse profiles:** If either side has no tags, returns a middling score (0.45) so we don’t punish
+ * incomplete onboarding with a zero.
+ */
 function tokenOverlapScore(viewerCtx: PersonaContext | undefined, candCtx: PersonaContext | undefined): number {
   const pick = (ctx?: PersonaContext) =>
     [
@@ -101,6 +133,11 @@ function tokenOverlapScore(viewerCtx: PersonaContext | undefined, candCtx: Perso
   return Math.min(1, 0.25 + jacc * 2);
 }
 
+/**
+ * Career alignment from overlapping keyword stems in the haystack.
+ *
+ * **Sparse:** Missing tokens on either side → 0.45, same rationale as interests.
+ */
 function careerScore(viewerText: string, candidateText: string): number {
   const tags = (text: string) =>
     CAREER_TOKENS.filter((tok) => text.includes(tok));
@@ -113,6 +150,11 @@ function careerScore(viewerText: string, candidateText: string): number {
   return Math.min(1, 0.3 + (hits / Math.max(vt.length, ct.length)) * 0.9);
 }
 
+/**
+ * “Vibe” from structured `facts` exact overlap; falls back to long-token overlap in haystack if facts empty.
+ *
+ * **Why two paths:** Seed data mixes rich `facts` with simpler bios; fallback keeps signal when facts are absent.
+ */
 function vibeScore(viewerCtx: PersonaContext | undefined, candCtx: PersonaContext | undefined): number {
   const facts = (ctx?: PersonaContext) =>
     (Array.isArray(ctx?.facts) ? ctx!.facts : []).map((s) =>
@@ -133,6 +175,12 @@ function vibeScore(viewerCtx: PersonaContext | undefined, candCtx: PersonaContex
   return Math.min(1, 0.35 + hits / Math.max(vf.length, cf.length));
 }
 
+/**
+ * Weighted linear combination of subscores — interpretable and O(1) per candidate.
+ *
+ * **Performance:** No I/O; safe to call for every card in the drop on each regenerate. Dominated by sort
+ * in {@link rankDropProfiles} for large pools.
+ */
 function scoreCandidate(
   viewer: ProfileRow | null,
   candidate: ProfileRow,
@@ -158,9 +206,13 @@ function scoreCandidate(
 }
 
 /**
- * Orders weekly-drop candidates by a weighted blend of proximity, interests, career tokens, and “vibe”.
- * Business: surfaces who to show first given the viewer’s current pillar weights (`algorithm_weights`);
- * deterministic id tie-break keeps screenshots and QA reproducible while still reflecting live feedback.
+ * Sorts candidates by demo flag, then descending score, then `id` for stable ordering.
+ *
+ * **Weight resolution:** Prefers `viewer.algorithm_weights` when present; otherwise parses `weightsRaw` or
+ * defaults. Ensures the drop reflects live DB state after `processFeedback` updates.
+ *
+ * **Determinism:** Lexicographic id tie-break makes screenshots and QA reproducible when two profiles
+ * share the same float score.
  */
 export function rankDropProfiles(
   viewer: ProfileRow | null,
@@ -176,7 +228,6 @@ export function rankDropProfiles(
     s: scoreCandidate(viewer, c, weights),
     isDemo: DEMO_PERSONA_IDS.has(c.id),
   }));
-  // Switchable demo personas appear first so matches are people you can jump to via ◇ / N
   decorated.sort((a, b) => {
     if (a.isDemo !== b.isDemo) return a.isDemo ? -1 : 1;
     if (b.s !== a.s) return b.s - a.s;

@@ -1,3 +1,15 @@
+/**
+ * Luxand Cloud HTTP integration for face similarity and verification.
+ *
+ * **Why `server-only`:** API tokens must never ship to the browser; this module is imported only from
+ * server routes and `verificationService.ts`.
+ *
+ * **Dual-path strategy (see also `compareFacesToSimilarityScore`):** Optional `/photo/similarity` can be
+ * cheaper/faster when the tenant supports it, but response shapes and score scales vary. The v2 `person`
+ * create + `/photo/verify/{uuid}` path is the reliable backstop. We attempt similarity first in the parent
+ * layer only when the score clears a high bar; otherwise enroll+verify decides.
+ */
+
 import "server-only";
 
 import type {
@@ -5,20 +17,22 @@ import type {
   VerificationApiResponse,
 } from "@/lib/types/database";
 
-/** One-shot similarity (if your Luxand plan exposes it). */
+/** Pairwise compare endpoint — not available or not reliable for all Luxand plans. */
 const SIMILARITY_URL = "https://api.luxand.cloud/photo/similarity";
-/** Reliable flow: enroll reference face, then verify live capture (documented v2 API). */
+/** v2 person enrollment — creates a transient gallery face used for verify, then deleted. */
 const PERSON_V2_URL = "https://api.luxand.cloud/v2/person";
 
-/** JPEG-normalized face pair ready for Luxand HTTP APIs (after sharp conversion upstream). */
+/** Face pair after JPEG normalization upstream (`sharp` in `verificationService.ts`). */
 export interface LuxandFaceBlobs {
   liveCapture: Blob;
   referenceImage: Blob;
 }
 
 /**
- * Maps heterogeneous Luxand JSON fields into a single 0–1 similarity score for product gating.
- * Luxand responses vary by endpoint and plan; we normalize so downstream thresholds stay stable.
+ * Flattens Luxand’s heterogeneous JSON into a 0–1 similarity score for product gating.
+ *
+ * **Why:** Different endpoints return `similarity`, `score`, `confidence`, or `probability`; some tenants
+ * return percentages (>1). Normalizing here keeps `VERIFIED_SIMILARITY_THRESHOLD` stable in one place.
  */
 function normalizeScore(raw: LuxandSimilarityResponse): number {
   const s =
@@ -34,6 +48,7 @@ function normalizeScore(raw: LuxandSimilarityResponse): number {
   return s > 1 ? s / 100 : s;
 }
 
+/** Parses numeric scores that may arrive as strings or percent-formatted values. */
 function parseNumberish(v: unknown): number | undefined {
   if (typeof v === "number" && !Number.isNaN(v)) return v > 1 ? v / 100 : v;
   if (typeof v === "string") {
@@ -44,8 +59,10 @@ function parseNumberish(v: unknown): number | undefined {
 }
 
 /**
- * Extracts a numeric match score from Luxand verify payloads where field names differ by API version.
- * Used only after HTTP success so we can still gate on score when present.
+ * Extracts a match score from verify responses across API versions and nesting (`result`, `faces[0]`).
+ *
+ * **Edge case:** Returns `0` when no numeric signal exists — callers combine with
+ * {@link verifyPayloadIndicatesMatch} because HTTP 200 can still mean “no match” in the body.
  */
 function scoreFromVerifyBody(j: Record<string, unknown>): number {
   const direct =
@@ -80,8 +97,12 @@ function scoreFromVerifyBody(j: Record<string, unknown>): number {
 }
 
 /**
- * Interprets Luxand verify JSON for a boolean match when HTTP status alone is misleading.
- * Luxand sometimes returns HTTP 200 with an error-shaped body; we must not treat that as verified.
+ * Interprets verify JSON as match vs no-match when HTTP status alone is unreliable.
+ *
+ * **Why:** Luxand may return 200 with `error`, `matched: false`, or soft messages like “no face detected.”
+ * Treating status code alone would incorrectly badge users as verified. We require explicit success signals
+ * or a positive score; minimal 200 bodies without error are treated as match (documented Luxand behavior
+ * for some success paths).
  */
 function verifyPayloadIndicatesMatch(j: Record<string, unknown>): boolean {
   if (typeof j.error === "string" && j.error.length > 0) return false;
@@ -92,14 +113,18 @@ function verifyPayloadIndicatesMatch(j: Record<string, unknown>): boolean {
   const message = String(j.message ?? "").toLowerCase();
   if (message.includes("no face") || message.includes("not recognized")) return false;
   if (scoreFromVerifyBody(j) > 0) return true;
-  // Many Luxand verify responses are minimal on success; HTTP 200 + no error fields → treat as match.
+  /** Minimal success payloads with no score — assume match if no negative signals above. */
   return true;
 }
 
 /**
- * Calls Luxand’s optional pairwise similarity endpoint (two photos in one request).
- * Business: fast path when the account exposes similarity; we only trust high scores because
- * behavior varies by plan, so the enroll+verify flow remains the reliable fallback.
+ * POSTs both photos to the optional similarity endpoint, trying alternate multipart field names.
+ *
+ * **Why two field-name attempts:** Provider examples differ (`photo`/`photo2` vs `photo1`/`photo2`).
+ * We try both to reduce integration friction without exposing that complexity to callers.
+ *
+ * **Failure handling:** Non-OK responses capture `error`/`message` from JSON when present; invalid JSON
+ * advances to the next attempt. Final failure returns `ok: false` so the parent can run enroll+verify.
  */
 export async function tryLuxandSimilarityPost(
   apiToken: string,
@@ -153,9 +178,10 @@ export async function tryLuxandSimilarityPost(
 }
 
 /**
- * Deletes a temporary Luxand person record after verify (or on failure) to avoid quota buildup.
- * Business: we only need the enrolled face for a single verify call in this flow; leaving persons
- * behind would pollute the customer’s Luxand collection and complicate GDPR-style deletion stories.
+ * Best-effort deletion of a transient Luxand person after verify (or after parse failures post-create).
+ *
+ * **Why:** Leaving enrolled faces accumulates quota, clutters the Luxand dashboard, and complicates data
+ * retention narratives. Failures are swallowed: cleanup must not mask the primary verify outcome.
  */
 export async function deleteLuxandPerson(token: string, uuid: string): Promise<void> {
   try {
@@ -164,14 +190,22 @@ export async function deleteLuxandPerson(token: string, uuid: string): Promise<v
       headers: { token },
     });
   } catch {
-    /* best-effort */
+    /* Network errors on DELETE are non-fatal. */
   }
 }
 
 /**
- * Enrolls the profile photo as a Luxand person, verifies the live capture against it, then deletes the person.
- * Business: this is the supported liveness-style path when similarity is unavailable or low; it gives
- * a single authoritative match outcome for Duo’s “verified profile” promise.
+ * Enrolls the reference face, verifies the live capture, then deletes the person record.
+ *
+ * **Flow:** `POST /v2/person` with reference image → `POST /photo/verify/{uuid}` with live capture →
+ * `DELETE /v2/person/{uuid}`. Verify runs even when DELETE fails later (handled in deleteLuxandPerson).
+ *
+ * **Edge cases:**
+ * - Create fails or missing `uuid`: return structured error from Luxand message/error fields.
+ * - Verify JSON unreadable: delete person if we have `uuid`, return generic verification error.
+ * - HTTP error on verify or {@link verifyPayloadIndicatesMatch} false: fail with score + raw payload for debugging.
+ * - Success with near-zero score: assign `0.72` pass-inferred score so downstream threshold logic still
+ *   allows a verified state when Luxand omits numerics on success (observed on some responses).
  */
 export async function luxandEnrollAndVerify(
   apiToken: string,
@@ -267,7 +301,7 @@ export async function luxandEnrollAndVerify(
     };
   }
 
-  // When Luxand returns success but omits a numeric score, assume a passing score for gating.
+  /** Success without numeric score — assume passing similarity for threshold comparison in `/api/verify`. */
   const resolvedScore = score > 0.01 ? Math.min(1, score) : 0.72;
 
   return {

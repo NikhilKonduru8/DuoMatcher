@@ -1,3 +1,15 @@
+/**
+ * Face verification orchestration — bridges browser captures and Luxand HTTP APIs.
+ *
+ * **Why `server-only`:** Holds no secrets in the client, runs `sharp` on the server (native bindings),
+ * and centralizes normalization so `/api/verify` stays the single entry point for rate limiting and auditing.
+ *
+ * **Why Sharp for normalization:** Luxand’s parsers are picky (WebP and exotic EXIF/MIME combinations often fail).
+ * One server-side decode → JPEG pass maximizes acceptance across user devices and avoids repeated support
+ * tickets for “camera works but verify fails.” `rotate()` applies EXIF orientation before encode so faces
+ * aren’t sideways relative to the enrolled reference.
+ */
+
 import "server-only";
 
 import fs from "fs/promises";
@@ -11,13 +23,14 @@ import {
   type LuxandFaceBlobs,
 } from "@/services/luxand";
 
-/** Public input shape for face comparison (same blobs sent to Luxand after JPEG normalization). */
+/** Public input shape for face comparison (blobs are JPEG-normalized before Luxand). */
 export type CompareFacesInput = LuxandFaceBlobs;
 
 /**
- * Converts arbitrary browser-captured blobs to JPEG because Luxand rejects WebP and many MIME combos.
- * Business: users upload diverse formats; failing fast on Luxand’s parser would tank verification success
- * and support load, so we normalize once server-side.
+ * Converts arbitrary image bytes to a JPEG `Blob` suitable for Luxand multipart uploads.
+ *
+ * **Edge cases:** Empty buffer throws → caught by {@link compareFacesToSimilarityScore} and surfaced as a
+ * user-safe error. Sharp failures (corrupt image) follow the same path.
  */
 async function toLuxandJpegBlob(blob: Blob): Promise<Blob> {
   const input = Buffer.from(await blob.arrayBuffer());
@@ -32,10 +45,16 @@ async function toLuxandJpegBlob(blob: Blob): Promise<Blob> {
 }
 
 /**
- * Compares a live capture to the on-profile reference via Luxand, preferring similarity when it is strong
- * and falling back to enroll+verify for a trustworthy match signal.
- * Business: Duo charges users with “real person” trust; we dual-path Luxand because similarity availability
- * and score calibration differ by tenant, while the v2 enroll/verify path stays contractually reliable.
+ * Dual-path Luxand verification: pairwise similarity first, then enroll + verify.
+ *
+ * **Engineering rationale:** Tenants differ in which Luxand endpoints are enabled and how similarity scores
+ * calibrate (0–1 vs 0–100, aggressive vs conservative). A single endpoint would yield flaky pass rates.
+ * We try similarity when it returns a **high** confidence (`>= 0.72`) to save a round trip and person
+ * creation; otherwise we fall back to the v2 person + `/photo/verify` flow, which is the more consistent
+ * contract for “same face as profile photo.”
+ *
+ * **Failure handling:** Normalization errors return `ok: false` with a actionable copy; Luxand errors are
+ * delegated to `tryLuxandSimilarityPost` / `luxandEnrollAndVerify` (see `luxand.ts` for HTTP vs body-level failures).
  */
 export async function compareFacesToSimilarityScore(
   apiToken: string,
@@ -58,7 +77,7 @@ export async function compareFacesToSimilarityScore(
   const normalized: LuxandFaceBlobs = { liveCapture, referenceImage };
 
   const similarityAttempt = await tryLuxandSimilarityPost(apiToken, normalized);
-  // Pairwise similarity API is inconsistent across accounts; only trust a strong score.
+  /** Low or failed similarity is not terminal — enroll+verify may still pass. */
   if (similarityAttempt.ok && similarityAttempt.similarityScore >= 0.72) {
     return similarityAttempt;
   }
@@ -67,9 +86,14 @@ export async function compareFacesToSimilarityScore(
 }
 
 /**
- * Loads the profile reference image as a Blob for verification.
- * Business: demo avatars live under `/public`; reading from disk avoids localhost loopback fetches from
- * Node that would break verification in dev and CI.
+ * Resolves a profile photo URL to a `Blob` for comparison.
+ *
+ * **Why filesystem first for `/public` paths:** In local dev, `fetch(origin + path)` from the same Node
+ * process can loop or misbehave depending on host binding; reading `public/` directly is deterministic and
+ * faster (no HTTP). **Security:** Path traversal is rejected (`..`); resolved path must stay under `public/`.
+ *
+ * **Fallback:** Remote or non-local URLs use `fetch` with `cache: "no-store"` so verification always sees
+ * the current avatar, not a stale intermediary cache.
  */
 export async function fetchImageAsBlob(url: string): Promise<Blob> {
   try {
@@ -91,7 +115,7 @@ export async function fetchImageAsBlob(url: string): Promise<Blob> {
       }
     }
   } catch {
-    /* fall through to fetch */
+    /* Invalid URL or non-filesystem URL — use HTTP below. */
   }
 
   const res = await fetch(url, { cache: "no-store" });
