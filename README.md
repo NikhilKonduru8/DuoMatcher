@@ -4,7 +4,7 @@ A **Next.js** demo for a dating-style product: **face verification**, a **Weekly
 
 ## Features
 
-- **Luxand**-backed face verify (or a timed demo path when the API is off) via `/api/verify`
+- **Luxand**-backed face verify via `/api/verify` (optional `NEXT_PUBLIC_MOCK_FACE_VERIFY` for UI-only demos without a key)
 - **Supabase** for profiles, preferences, notifications, nudges, and realtime-ish updates
 - **Dev persona switcher** (bottom-left): three fixed demo users (Nikhil, Aisha, Emma) so reviewers can walk the flow without real auth
 - **Algorithm weights** in the dev toolbar and **Regenerate Drop** to reshuffle the stack
@@ -53,8 +53,8 @@ Open [http://localhost:3000](http://localhost:3000).
 | `NEXT_PUBLIC_SUPABASE_URL` | Public | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public | Browser Supabase client |
 | `SUPABASE_SECRET_KEY` | Server only | Admin / server routes |
-| `LUXAND_API_KEY` | Server | Face detection / similarity |
-| `NEXT_PUBLIC_USE_LUXAND_FACE_VERIFY` | Public | Set to `true` to use real Luxand for demo personas (default: demo timing, no external verify) |
+| `LUXAND_API_KEY` | Server | Luxand token for `/api/verify` (required for real scans) |
+| `NEXT_PUBLIC_MOCK_FACE_VERIFY` | Public | Set to `true` to use a timed fake scan for demo personas only (no Luxand) |
 | `GROQ_API_KEY` | Server | AI shadow completions |
 
 Never commit `.env.local` or real secrets.

@@ -32,11 +32,14 @@ function isDemoPersonaUser(userId: string): boolean {
   );
 }
 
-/** When true, demo personas call Luxand; otherwise they use a timed mock (Nikhil passes; others fail). */
-function shouldUseLuxandForDemoPersonas(): boolean {
+/**
+ * Timed mock (no Luxand): Nikhil passes, other demo personas fail.
+ * Off by default — set NEXT_PUBLIC_MOCK_FACE_VERIFY=true only for local UI tests without an API key.
+ */
+function shouldMockDemoFaceVerify(): boolean {
   return (
     typeof process !== "undefined" &&
-    process.env.NEXT_PUBLIC_USE_LUXAND_FACE_VERIFY === "true"
+    process.env.NEXT_PUBLIC_MOCK_FACE_VERIFY === "true"
   );
 }
 
@@ -83,7 +86,7 @@ export function VerificationPortal({ profile, onVerified }: VerificationPortalPr
       }
 
       const demoPersona = isDemoPersonaUser(userId);
-      if (demoPersona && !shouldUseLuxandForDemoPersonas()) {
+      if (demoPersona && shouldMockDemoFaceVerify()) {
         setStatus("Scanning…");
         await new Promise((r) => setTimeout(r, DEMO_SCAN_MS));
         const isNikhil = userId === DEMO_USER_A_ID;
